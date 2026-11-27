@@ -26,14 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL "$SOURCE_URL" -o source.b64
-          python3 - <<'PY'
-import base64, os
-key = os.environ['SOURCE_KEY'].encode()
-data = base64.b64decode(open('source.b64','rb').read())
-out = bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
-open('source.zip','wb').write(out)
-print('source.zip', os.path.getsize('source.zip'))
-PY
+          python3 -c "import base64,os; key=os.environ['SOURCE_KEY'].encode(); data=base64.b64decode(open('source.b64','rb').read()); open('source.zip','wb').write(bytes(b ^ key[i % len(key)] for i,b in enumerate(data)))"
           unzip -q source.zip -d .
           ls -la android-app | head -30
 
