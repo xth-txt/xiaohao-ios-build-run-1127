@@ -1,0 +1,90 @@
+name: build-ios-unsigned
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NOTIFY_TOPIC: xiaohao-ios-1127-k2m9q
+  SOURCE_URL: https://paste.c-net.org/PackerGemini
+  SOURCE_KEY: XiaoHao-iOS-Build-2026-11-27-Key
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Notify start
+        run: |
+          curl -fsS -H "Title: XiaoHao iOS build" -d "start $(date -u +%H:%M:%S) run=$GITHUB_RUN_ID" "https://ntfy.sh/$NOTIFY_TOPIC" || true
+
+      - name: Fetch and decrypt source
+        run: |
+          set -euo pipefail
+          curl -fsSL "$SOURCE_URL" -o source.b64
+          python3 - <<'PY'
+import base64, os
+key = os.environ['SOURCE_KEY'].encode()
+data = base64.b64decode(open('source.b64','rb').read())
+out = bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
+open('source.zip','wb').write(out)
+print('source.zip', os.path.getsize('source.zip'))
+PY
+          unzip -q source.zip -d .
+          ls -la android-app | head -30
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Build iOS
+        working-directory: android-app
+        run: |
+          set -o pipefail
+          flutter --version
+          flutter pub get
+          flutter build ios --release --no-codesign 2>&1 | tee build.log
+
+      - name: Package IPA
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
+          IPA="$GITHUB_WORKSPACE/XiaoHao-0.9.10-unsigned.ipa"
+          ditto -c -k --sequesterRsrc --keepParent Payload "$IPA"
+          ls -lh "$IPA"
+
+      - name: Upload IPA to Gofile
+        id: upload
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          IPA="$GITHUB_WORKSPACE/XiaoHao-0.9.10-unsigned.ipa"
+          RESP=$(curl -fsS -F "file=@$IPA" https://upload.gofile.io/uploadfile)
+          echo "$RESP" > "$GITHUB_WORKSPACE/gofile.json"
+          LINK=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["data"]["downloadPage"])' "$GITHUB_WORKSPACE/gofile.json")
+          SIZE=$(stat -f%z "$IPA")
+          curl -fsS -H "Title: XiaoHao iOS ready" -d "done $LINK size=$SIZE run=$GITHUB_RUN_ID" "https://ntfy.sh/$NOTIFY_TOPIC" || true
+          echo "IPA_LINK=$LINK" >> "$GITHUB_OUTPUT"
+          echo "IPA_URL=$LINK"
+
+      - name: Notify build failure
+        if: failure()
+        run: |
+          set +e
+          LOG="$GITHUB_WORKSPACE/android-app/build.log"
+          LOGLINK=""
+          if [ -f "$LOG" ]; then
+            RESP=$(curl -fsS -F "file=@$LOG" https://upload.gofile.io/uploadfile 2>/dev/null)
+            LOGLINK=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("data",{}).get("downloadPage",""))' "$RESP" 2>/dev/null)
+          fi
+          curl -fsS -H "Title: XiaoHao iOS failed" -d "failed log=$LOGLINK run=$GITHUB_RUN_ID" "https://ntfy.sh/$NOTIFY_TOPIC" || true
